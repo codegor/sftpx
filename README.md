@@ -184,12 +184,14 @@ What to expect there:
 - `browse` works only as `--plain` and `--json`; the interactive picker is built for Linux and
   Windows.
 - `sftpx tray` shows a menu-bar icon (built without a Mac, never run, experimental: the Objective-C
-  calls are made without cgo through purego and have not been tried on a real desktop). Notifications
-  from watches are not built.
+  calls are made without cgo through purego and have not been tried on a real desktop).
 - `sftpx tray --install` writes `~/Library/LaunchAgents/com.sftpx.tray.plist` (only when you ask); `--uninstall`
   removes it. Nothing else is written, and no program is started by these two commands.
 - macOS may hide the icon when the menu bar is full.
-- The first notification may need an OK for "Script Editor" in System Settings > Notifications.
+- Notifications: the tray icon shows one for the result of a menu action (for example a start that
+  failed). The first one may need an OK for "Script Editor" in System Settings > Notifications. The
+  background watch itself sends no notifications on macOS; its mode switches, conflicts and stops are
+  in `sftpx log` and `sftpx status`.
 - "Open log" asks once for permission to control Terminal (Automation).
 - `dist/macos/` also holds the self-check binary `sftpx.tray.test-<arch>`; run it with
   `./sftpx.tray.test-arm64 -test.v -test.run Darwin`. Running it is optional. There are no end-to-end tests
