@@ -13,7 +13,7 @@ sftpx up        # first upload
 sftpx start     # from now on every saved file is on the server in about 2 seconds
 ```
 
-- **One file, no install.** Copy `sftpx.exe` (8 MB) and run it. Nothing is installed on the server.
+- **One file, no install.** [Download](#install) one 8 MB file and run it. Nothing is installed on the server.
 - **Your ssh, your keys.** sftpx runs the `ssh` you already use. It never sees or asks for a password.
 - **It tells you what it will do.** `-n` shows the plan. Deletes are counted and guarded. A file
   that changed on the server is never overwritten silently.
@@ -173,8 +173,8 @@ from the ssh config, so a jump host (`ProxyJump`), a second key or any other ssh
 
 ### macOS
 
-There is an experimental build for macOS: `dist/macos/sftpx-arm64` (Apple chips) and
-`dist/macos/sftpx-amd64` (Intel). It compiles and passes the static checks, but **it has never been
+There is an experimental build for macOS: `sftpx-macos-arm64` (Apple chips) and
+`sftpx-macos-amd64` (Intel); see [Install](#install). It compiles and passes the static checks, but **it has never been
 run on a Mac**, so treat it as untested.
 
 What to expect there:
@@ -193,26 +193,74 @@ What to expect there:
   background watch itself sends no notifications on macOS; its mode switches, conflicts and stops are
   in `sftpx log` and `sftpx status`.
 - "Open log" asks once for permission to control Terminal (Automation).
-- `dist/macos/` also holds the self-check binary `sftpx.tray.test-<arch>`; run it with
+- A build from source (`scripts/build.sh`) also makes the self-check binary in `dist/macos/`: `sftpx.tray.test-<arch>`; run it with
   `./sftpx.tray.test-arm64 -test.v -test.run Darwin`. Running it is optional. There are no end-to-end tests
   for the Mac tray yet, so no e2e binary is built.
 - The file is not signed. macOS may block it at the first start; allow it with
-  `xattr -d com.apple.quarantine sftpx-arm64 && chmod +x sftpx-arm64`.
+  `xattr -d com.apple.quarantine sftpx && chmod +x sftpx`.
 
 ## Install
 
-Copy `sftpx.exe` (Windows) or `sftpx` (Linux) to any folder and put that folder on your `PATH`.
+sftpx is one file. Download it, put it in a folder on your `PATH`, and run it. There is no installer
+and nothing to install on the server.
 
-Git Bash on Windows, without changing `PATH`:
+| System | File |
+| --- | --- |
+| Windows (64-bit) | [sftpx-windows-amd64.exe](https://github.com/codegor/sftpx/releases/latest/download/sftpx-windows-amd64.exe) |
+| Linux (64-bit) | [sftpx-linux-amd64](https://github.com/codegor/sftpx/releases/latest/download/sftpx-linux-amd64) |
+| macOS, Apple chips (experimental) | [sftpx-macos-arm64](https://github.com/codegor/sftpx/releases/latest/download/sftpx-macos-arm64) |
+| macOS, Intel (experimental) | [sftpx-macos-amd64](https://github.com/codegor/sftpx/releases/latest/download/sftpx-macos-amd64) |
+
+All files and their checksums (`SHA256SUMS.txt`) are on the
+[latest release](https://github.com/codegor/sftpx/releases/latest) page.
+
+### Windows
+
+1. Download `sftpx-windows-amd64.exe` and rename it to `sftpx.exe`.
+2. Move it to a folder of your choice, for example `C:\Tools`.
+3. Add that folder to `PATH`: Start → "Edit environment variables for your account" → `Path` → New.
+   Open a new terminal.
+
+The file is not signed, so Windows SmartScreen may warn at the first start: choose
+"More info" → "Run anyway".
+
+Git Bash, without changing `PATH`:
 
 ```bash
-echo "alias sftpx=/d/tools/sftpx.exe" >> ~/.bashrc
+echo "alias sftpx=/c/Tools/sftpx.exe" >> ~/.bashrc
 ```
 
-Check it:
+### Linux
+
+```bash
+curl -L -o sftpx https://github.com/codegor/sftpx/releases/latest/download/sftpx-linux-amd64
+chmod +x sftpx
+sudo mv sftpx /usr/local/bin/
+```
+
+### macOS (experimental, see [macOS](#macos))
+
+```bash
+curl -L -o sftpx https://github.com/codegor/sftpx/releases/latest/download/sftpx-macos-arm64
+chmod +x sftpx && xattr -d com.apple.quarantine sftpx 2>/dev/null
+sudo mv sftpx /usr/local/bin/
+```
+
+On an Intel Mac use `sftpx-macos-amd64`.
+
+### Check it
 
 ```bash
 sftpx -v
+```
+
+### Build it yourself
+
+With Go 1.26:
+
+```bash
+git clone https://github.com/codegor/sftpx && cd sftpx
+go build -o sftpx ./cmd/sftpx
 ```
 
 ## How to use it
