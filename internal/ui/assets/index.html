@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SFTP for Claude Code</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+<h1>SFTP for Claude Code</h1>
+<p id="summary" class="summary">Loading ...</p>
+<p class="meta">
+<span id="updated"></span>
+<button type="button" id="refresh">Refresh</button>
+<button type="button" id="help-toggle" aria-expanded="false" aria-controls="help">?</button>
+</p>
+<p id="help" class="help" hidden>&uarr;&darr; select &middot; s start or stop &middot; l log &middot; r refresh</p>
+</header>
+<div id="banner" class="banner" role="alert" hidden></div>
+<div id="live" class="sr" role="status" aria-live="polite"></div>
+<main>
+<ul id="list" class="cards" role="list"></ul>
+<p id="empty" hidden>No projects yet. Run "sftpx init" in a project folder.</p>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
