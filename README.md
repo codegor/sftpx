@@ -71,7 +71,7 @@ the folder is downloaded.
 
 **"I have five projects. Which of them are syncing right now?"**
 `sftpx ps` shows all projects in one table. `sftpx ui` shows them in a browser page with Start and
-Stop buttons. `sftpx tray` puts one icon near the clock.
+Stop buttons. `sftpx tray` puts one icon near the clock (Windows) or in the menu bar (macOS).
 
 **"Auto-sync stopped working and nothing told me."**
 sftpx tests the file events every 10 minutes with a probe file. When the events fail, it restarts
@@ -119,8 +119,8 @@ switch goes to the log, to `status`, to the terminal and to a Windows notificati
 - `sftpx ps` shows every project with its state, mode, server and open conflicts.
 - `sftpx ui` opens a live dashboard on `127.0.0.1` with Start and Stop buttons, the last log
   lines and the open conflicts. A random token in the address protects it from other local pages.
-- `sftpx tray` (Windows) shows one icon for all projects, with Start and Stop in its menu.
-  `sftpx tray --install` starts it with Windows.
+- `sftpx tray` (Windows and macOS) shows one icon for all projects, with Start and Stop in its menu.
+  `sftpx tray --install` starts it with Windows; on macOS it writes a LaunchAgent (see [macOS](#macos)).
 
 ### Made for scripts and agents
 
@@ -183,7 +183,17 @@ What to expect there:
   only portable code and should work.
 - `browse` works only as `--plain` and `--json`; the interactive picker is built for Linux and
   Windows.
-- No tray icon and no notifications; use `sftpx ui` and `sftpx ps`.
+- `sftpx tray` shows a menu-bar icon (built without a Mac, never run, experimental: the Objective-C
+  calls are made without cgo through purego and have not been tried on a real desktop). Notifications
+  from watches are not built.
+- `sftpx tray --install` writes `~/Library/LaunchAgents/com.sftpx.tray.plist` (only when you ask); `--uninstall`
+  removes it. Nothing else is written, and no program is started by these two commands.
+- macOS may hide the icon when the menu bar is full.
+- The first notification may need an OK for "Script Editor" in System Settings > Notifications.
+- "Open log" asks once for permission to control Terminal (Automation).
+- `dist/macos/` also holds the self-check binary `sftpx.tray.test-<arch>`; run it with
+  `./sftpx.tray.test-arm64 -test.v -test.run Darwin`. Running it is optional. There are no end-to-end tests
+  for the Mac tray yet, so no e2e binary is built.
 - The file is not signed. macOS may block it at the first start; allow it with
   `xattr -d com.apple.quarantine sftpx-arm64 && chmod +x sftpx-arm64`.
 
@@ -308,7 +318,7 @@ connection (the JSON field `reason` says which). When no watcher runs, `wait` do
 | `wait [--timeout SEC] [--json]` | block until pending local changes are on the server |
 | `ps [--json] [--prune]` | all known projects in one table |
 | `ui [--no-open]` | live dashboard of all projects |
-| `tray [--install \| --uninstall]` | Windows tray icon for all projects |
+| `tray [--install \| --uninstall \| --no-restart]` | tray icon for all projects (Windows and macOS) |
 | `version` | show the version (also `-v`, `--version`) |
 
 `sftpx <command> --help` shows the usage, the flags and an example.
@@ -397,12 +407,13 @@ log) and in `~/.sftpx/projects` (the list of projects).
 ## Build
 
 The build runs in a Go 1.26 container: `sh scripts/build.sh` checks the format, runs `go vet` and
-the tests, and writes `dist/linux/sftpx`, `dist/windows/sftpx.exe` and the two files in `dist/macos/`.
+the tests, and writes `dist/linux/sftpx`, `dist/windows/sftpx.exe` and the Mac files in `dist/macos/`.
 
 ## Status
 
 Version 0.1.0. Tested against one Linux server so far. The tray icon and the Windows
-notifications have not been checked on a real desktop yet. The full specification is
+notifications have not been checked on a real desktop yet. The macOS tray was never run: it was built
+without a Mac. The full specification is
 [SPEC.md](SPEC.md).
 
 ## License
@@ -412,3 +423,4 @@ Copyright (C) 2026 Egor.
 sftpx is free software under the [GNU General Public License, version 3](LICENSE). Anyone,
 a person or a business, may use it for any purpose. If you give a changed version to other people,
 you must give them its source code under the same license. The program comes with no warranty.
+The macOS tray uses github.com/ebitengine/purego (Apache-2.0).

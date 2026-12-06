@@ -17,14 +17,18 @@ fi
 
 go vet ./...
 GOOS=windows GOARCH=amd64 go vet ./...
-GOOS=darwin GOARCH=arm64 go vet ./...
+GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go vet ./...
+GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go vet ./...
 go test ./...
 
 rm -rf dist/* && mkdir -p dist/linux dist/windows dist/macos
 GOOS=linux GOARCH=amd64 go build -ldflags "$LDFLAGS" -o dist/linux/sftpx ./cmd/sftpx
 GOOS=windows GOARCH=amd64 go build -ldflags "$LDFLAGS" -o dist/windows/sftpx.exe ./cmd/sftpx
-GOOS=darwin GOARCH=arm64 go build -ldflags "$LDFLAGS" -o dist/macos/sftpx-arm64 ./cmd/sftpx
-GOOS=darwin GOARCH=amd64 go build -ldflags "$LDFLAGS" -o dist/macos/sftpx-amd64 ./cmd/sftpx
+GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -ldflags "$LDFLAGS" -o dist/macos/sftpx-arm64 ./cmd/sftpx
+GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "$LDFLAGS" -o dist/macos/sftpx-amd64 ./cmd/sftpx
+GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go test -c -o dist/macos/sftpx.tray.test-arm64 ./internal/tray
+GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go test -c -o dist/macos/sftpx.tray.test-amd64 ./internal/tray
+go version -m dist/macos/sftpx-arm64 | grep -q "CGO_ENABLED=0" || { echo "macOS binary was built with cgo"; exit 1; }
 GOOS=windows GOARCH=amd64 go test -c -o dist/windows/sftpx.e2e.test.exe ./tests
 GOOS=windows GOARCH=amd64 go test -c -o dist/windows/sftpx.cli.test.exe ./internal/cli
 GOOS=windows GOARCH=amd64 go test -c -o dist/windows/sftpx.watch.test.exe ./internal/watch
