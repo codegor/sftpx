@@ -1,5 +1,5 @@
-// Package tray is the Windows notification-area icon of part 6. The window, the icon and the menu are Win32 calls
-// (tray_windows.go); everything they show comes from traymodel, and everything they do goes through Actions.
+// Package tray is the notification-area icon of part 6 (Windows) and the menu-bar icon of part 7 (macOS). The host calls
+// (tray_windows.go, host_darwin.go) draw and report; the decisions are in core.go, traymodel and Actions.
 package tray
 
 import (
@@ -12,7 +12,7 @@ import (
 
 var (
 	ErrAlreadyRunning = errors.New("tray already running")
-	ErrUnsupported    = errors.New("the tray icon is Windows-only")
+	ErrUnsupported    = errors.New("the tray icon works on Windows and macOS only")
 )
 
 // Source gives the project states; the cli reads the registry and inspects each project, as `sftpx ps` does.
@@ -41,4 +41,5 @@ type Config struct {
 	DumpPath  string
 	AssumeYes bool
 	Logf      func(format string, args ...any)
+	CmdFile   string
 }

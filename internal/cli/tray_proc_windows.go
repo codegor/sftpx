@@ -31,3 +31,7 @@ func openLogWindow(exe, dir string) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNewConsole}
 	return cmd.Start()
 }
+
+func traySessionCheck() error {
+	return nil
+}

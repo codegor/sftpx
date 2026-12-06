@@ -3,53 +3,31 @@
 package tray
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"runtime"
 	"runtime/debug"
-	"sync"
-	"sync/atomic"
-	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 
-	"sftpx/internal/proj"
 	"sftpx/internal/trayicon"
 	"sftpx/internal/traymodel"
 )
 
-const (
-	batchLimit   = 4
-	balloonTitle = "SFTP for Claude Code"
-)
+// app is the one tray of this process; the window procedure is a plain function, so it reaches the host here.
+var app *winHost
 
-// app is the one tray of this process; the window procedure is a plain function, so it reaches the state here.
-var app *trayApp
-
-type trayApp struct {
-	cfg       Config
+// winHost is the Win32 half of the tray: the hidden window, the notification-area icon and the popup menu.
+// Every decision is in the controller (core.go).
+type winHost struct {
+	ctl       *controller
 	hwnd      uintptr
 	tbCreated uint32
 	sizeIdx   int
 	icons     [4][2]uintptr
-	hasIcon   bool
-	lastLevel traymodel.Level
-	lastTip   string
-	iconAdds  int
-	shown     *traymodel.Menu
-	pending   atomic.Pointer[traymodel.Menu]
-	busy      busyMarks
 	menuOpen  bool
 	modalOpen bool
-	qmu       sync.Mutex
-	queue     []balloon
-	shownTxt  []string
-	dumpKey   string
-	wake      chan struct{}
-	omu       sync.Mutex
-	once      map[string]bool
 }
 
 // Run is the tray: one icon, one menu, refreshed from the project states until Exit. It returns ErrAlreadyRunning
@@ -58,9 +36,6 @@ func Run(c Config) (err error) {
 	runtime.LockOSThread()
 	if c.Logf == nil {
 		c.Logf = Logf
-	}
-	if c.Interval <= 0 {
-		c.Interval = 2 * time.Second
 	}
 	release, err := Acquire(c.ID)
 	if err != nil {
@@ -75,316 +50,117 @@ func Run(c Config) (err error) {
 	}
 	RemoveErr()
 
-	a := &trayApp{cfg: c, wake: make(chan struct{}, 1), once: map[string]bool{}, shownTxt: []string{}}
-	app = a
+	h := &winHost{}
+	ctl := newController(c, h)
+	h.ctl = ctl
+	app = h
 	defer func() {
 		if r := recover(); r != nil {
 			c.Logf("the tray stopped by a panic: %v\n%s", r, debug.Stack())
-			a.removeIcon()
+			h.RemoveIcon()
 			err = fmt.Errorf("tray panic: %v", r)
 		}
 		RemovePid(c.ID)
 	}()
 
-	if err := a.createWindow(); err != nil {
+	if err := h.createWindow(c.ID); err != nil {
 		return err
 	}
-	a.tbCreated = registerMessage("TaskbarCreated")
-	if err := a.makeIcons(); err != nil {
+	h.tbCreated = registerMessage("TaskbarCreated")
+	if err := h.makeIcons(); err != nil {
 		return err
 	}
-	now := time.Now()
-	infos, _ := a.snapshot(now)
-	m := a.build(infos, now)
-	a.pending.Store(&m)
-	a.shown = &m
-	a.addIcon(m)
-	a.writeDump(m)
-	go a.startup(infos)
-	go a.worker()
-	a.loop()
-	a.removeIcon()
+	ctl.Start()
+	h.loop()
+	h.RemoveIcon()
+	ctl.Close()
 	return nil
 }
 
-func (a *trayApp) logOnce(key, format string, args ...any) {
-	a.omu.Lock()
-	defer a.omu.Unlock()
-	if !a.once[key] {
-		a.once[key] = true
-		a.cfg.Logf(format, args...)
-	}
+func (h *winHost) MenuStyle() traymodel.Style {
+	return traymodel.StyleWin
 }
 
-func (a *trayApp) snapshot(now time.Time) (infos []proj.Info, ok bool) {
-	defer func() {
-		if r := recover(); r != nil {
-			a.logOnce("snapshot", "project snapshot failed: %v", r)
-			ok = false
-		}
-	}()
-	return a.cfg.Source.Snapshot(now), true
+func (h *winHost) PostRefresh() {
+	postMessage(h.hwnd, msgRefresh, 0, 0)
 }
 
-func (a *trayApp) build(infos []proj.Info, now time.Time) traymodel.Menu {
-	return traymodel.Build(traymodel.Input{Infos: infos, Now: now, Busy: a.busy.snapshot(), Ago: a.cfg.Ago, HasLog: a.cfg.Actions.HasLog})
+func (h *winHost) PostJob() {
+	postMessage(h.hwnd, msgJob, 0, 0)
 }
 
-// worker reads the project states every Interval (or when an action asks) and hands the menu to the UI thread.
-func (a *trayApp) worker() {
-	t := time.NewTicker(a.cfg.Interval)
-	defer t.Stop()
-	for {
-		select {
-		case <-t.C:
-		case <-a.wake:
-		}
-		now := time.Now()
-		infos, ok := a.snapshot(now)
-		if !ok {
-			continue
-		}
-		m := a.build(infos, now)
-		a.pending.Store(&m)
-		postMessage(a.hwnd, msgRefresh, 0, 0)
-	}
+func (h *winHost) PostQuit() {
+	postMessage(h.hwnd, wmClose, 0, 0)
 }
 
-// startup runs once, with the first snapshot: the watches that a reboot left with a stale lock are started again.
-func (a *trayApp) startup(infos []proj.Info) {
-	if !a.cfg.Restart {
-		if hint := traymodel.RestartHint(infos); hint != "" {
-			a.queueBalloon(hint, false)
-		}
-		return
-	}
-	paths := traymodel.RestartTargets(infos)
-	if len(paths) == 0 {
-		return
-	}
-	a.goBatch("Restart", paths, a.startOne, "starting", batchLimit)
-}
-
-func (a *trayApp) startOne(path string) Result {
-	return a.cfg.Actions.Start(path)
-}
-
-func (a *trayApp) stopOne(path string) Result {
-	return a.cfg.Actions.Stop(path)
-}
-
-// goOne runs one action in its own goroutine, never on the UI thread.
-func (a *trayApp) goOne(path, word string, f func(string) Result) {
-	go func() {
-		a.busy.set(path, word)
-		r := f(path)
-		a.busy.clear(path)
-		if !r.OK {
-			a.logFailure(word, r)
-			a.queueBalloon(failText(word, r), true)
-		}
-		a.done()
-	}()
-}
-
-// goBatch runs f on every path (limit at a time) and ends with one balloon: a failure always, a Restart always.
-func (a *trayApp) goBatch(kind string, paths []string, f func(string) Result, word string, limit int) {
-	if len(paths) == 0 {
-		return
-	}
-	go func() {
-		for _, p := range paths {
-			a.busy.set(p, word)
-		}
-		results := runBatch(paths, limit, func(p string) Result {
-			r := f(p)
-			a.busy.clear(p)
-			return r
-		})
-		text, failed := traymodel.BatchSummary(kind, results)
-		for _, r := range results {
-			if !r.OK {
-				a.logFailure(word, r)
-			}
-		}
-		if kind == "Restart" {
-			ok := 0
-			for _, r := range results {
-				if r.OK {
-					ok++
-				}
-			}
-			line := fmt.Sprintf("restart: %d started", ok)
-			if failed {
-				line += fmt.Sprintf(", %d failed", len(results)-ok)
-			}
-			a.cfg.Logf("%s", line)
-		}
-		if failed || kind == "Restart" {
-			a.queueBalloon(text, failed)
-		}
-		a.done()
-	}()
-}
-
-func (a *trayApp) logFailure(word string, r Result) {
-	a.cfg.Logf("%s failed: %s: %s", word, r.Name, r.Message)
-}
-
-// failText is the balloon of a failed single action: a failed start names the project.
-func failText(word string, r Result) string {
-	if word == "starting" {
-		return fmt.Sprintf("could not start %s: %s", r.Name, r.Message)
-	}
-	return r.Message
-}
-
-// done tells the UI thread and the worker that an action ended.
-func (a *trayApp) done() {
-	postMessage(a.hwnd, msgJob, 0, 0)
-	select {
-	case a.wake <- struct{}{}:
-	default:
-	}
-}
-
-func (a *trayApp) queueBalloon(text string, warn bool) {
-	a.qmu.Lock()
-	a.queue = append(a.queue, balloon{text: text, warn: warn})
-	a.qmu.Unlock()
-	postMessage(a.hwnd, msgBalloon, 0, 0)
-}
-
-// flushBalloons shows the queued balloons on the UI thread; they wait while the icon is not in the notification area.
-func (a *trayApp) flushBalloons() {
-	if !a.hasIcon {
-		return
-	}
-	a.qmu.Lock()
-	queue := a.queue
-	a.queue = nil
-	a.qmu.Unlock()
-	for _, b := range queue {
-		a.showBalloon(b)
-	}
-}
-
-func (a *trayApp) showBalloon(b balloon) {
-	nid := notifyIconData{CbSize: uint32(unsafe.Sizeof(notifyIconData{})), HWnd: a.hwnd, UID: trayIconUID, UFlags: nifInfo}
-	utf16Buf(nid.SzInfo[:], b.text)
-	utf16Buf(nid.SzInfoTitle[:], balloonTitle)
-	nid.DwInfoFlags = niifInfo | niifNoSound
-	if b.warn {
-		nid.DwInfoFlags = niifWarning | niifNoSound
-	}
-	if !shellNotify(nimModify, &nid) {
-		a.cfg.Logf("could not show a balloon: %s", b.text)
-		return
-	}
-	a.shownTxt = append(a.shownTxt, b.text)
-	a.writeDump(*a.shown)
-}
-
-func (a *trayApp) iconData(level traymodel.Level, tip string) notifyIconData {
-	nid := notifyIconData{CbSize: uint32(unsafe.Sizeof(notifyIconData{})), HWnd: a.hwnd, UID: trayIconUID,
-		UCallbackMessage: msgIcon, HIcon: a.icons[level][a.sizeIdx]}
+func (h *winHost) iconData(level traymodel.Level, tip string) notifyIconData {
+	nid := notifyIconData{CbSize: uint32(unsafe.Sizeof(notifyIconData{})), HWnd: h.hwnd, UID: trayIconUID,
+		UCallbackMessage: msgIcon, HIcon: h.icons[level][h.sizeIdx]}
 	utf16Buf(nid.SzTip[:], tip)
 	return nid
 }
 
-// addIcon puts the icon in the notification area. It fails while Explorer has no notification area (sign-in); the
-// worker then asks again every refresh.
-func (a *trayApp) addIcon(m traymodel.Menu) bool {
-	nid := a.iconData(m.Level, m.Tooltip)
+func (h *winHost) AddIcon(level traymodel.Level, tip string) bool {
+	nid := h.iconData(level, tip)
 	nid.UFlags = nifMessage | nifIcon | nifTip | nifShowTip
 	if !shellNotify(nimAdd, &nid) {
-		a.logOnce("notify-add", "the notification area is not ready; the tray retries every %s", a.cfg.Interval)
 		return false
 	}
-	ver := a.iconData(m.Level, m.Tooltip)
+	ver := h.iconData(level, tip)
 	ver.UVersion = trayVersion
 	shellNotify(nimSetVersion, &ver)
-	a.hasIcon = true
-	a.iconAdds++
-	a.lastLevel = m.Level
-	a.lastTip = m.Tooltip
 	return true
 }
 
-func (a *trayApp) updateIcon(m traymodel.Menu) {
+func (h *winHost) ModifyIcon(level traymodel.Level, tip string, levelChanged, tipChanged bool) bool {
 	var flags uint32
-	if m.Level != a.lastLevel {
+	if levelChanged {
 		flags |= nifIcon
 	}
-	if m.Tooltip != a.lastTip {
+	if tipChanged {
 		flags |= nifTip
 	}
-	if flags == 0 {
-		return
-	}
-	nid := a.iconData(m.Level, m.Tooltip)
+	nid := h.iconData(level, tip)
 	nid.UFlags = flags
-	if shellNotify(nimModify, &nid) {
-		a.lastLevel = m.Level
-		a.lastTip = m.Tooltip
-	}
+	return shellNotify(nimModify, &nid)
 }
 
-func (a *trayApp) removeIcon() {
-	if !a.hasIcon {
-		return
-	}
-	nid := notifyIconData{CbSize: uint32(unsafe.Sizeof(notifyIconData{})), HWnd: a.hwnd, UID: trayIconUID}
+func (h *winHost) RemoveIcon() {
+	nid := notifyIconData{CbSize: uint32(unsafe.Sizeof(notifyIconData{})), HWnd: h.hwnd, UID: trayIconUID}
 	shellNotify(nimDelete, &nid)
-	a.hasIcon = false
 }
 
-// onRefresh runs on the UI thread when the worker has a new menu: the icon and the tooltip change only when they did.
-func (a *trayApp) onRefresh() {
-	m := a.pending.Load()
-	if m == nil {
-		return
+// MenuChanged does nothing: the popup is built when it opens.
+func (h *winHost) MenuChanged(*traymodel.Menu, bool) {}
+
+func (h *winHost) ShowBalloon(text string, warn bool) bool {
+	nid := notifyIconData{CbSize: uint32(unsafe.Sizeof(notifyIconData{})), HWnd: h.hwnd, UID: trayIconUID, UFlags: nifInfo}
+	utf16Buf(nid.SzInfo[:], text)
+	utf16Buf(nid.SzInfoTitle[:], balloonTitle)
+	nid.DwInfoFlags = niifInfo | niifNoSound
+	if warn {
+		nid.DwInfoFlags = niifWarning | niifNoSound
 	}
-	a.shown = m
-	if a.hasIcon {
-		a.updateIcon(*m)
-	} else {
-		a.addIcon(*m)
-	}
-	a.flushBalloons()
-	a.writeDump(*m)
+	return shellNotify(nimModify, &nid)
 }
 
-// writeDump is the test hook of part 6, 3.5: the model, the icon adds and the balloons, written when any of them changed.
-func (a *trayApp) writeDump(m traymodel.Menu) {
-	if a.cfg.DumpPath == "" {
-		return
+// Confirm shows the box with Title and Detail as one text; false when another box or a menu is open.
+func (h *winHost) Confirm(q Question) bool {
+	if h.modalOpen {
+		return false
 	}
-	base := m.Dump()
-	key := fmt.Sprintf("%s|%d|%d", base, a.iconAdds, len(a.shownTxt))
-	if key == a.dumpKey {
-		return
-	}
-	a.dumpKey = key
-	doc := map[string]any{}
-	if err := json.Unmarshal(base, &doc); err != nil {
-		return
-	}
-	doc["iconAdds"] = a.iconAdds
-	doc["balloons"] = a.shownTxt
-	doc["updated"] = time.Now().Format(time.RFC3339)
-	out, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return
-	}
-	tmp := a.cfg.DumpPath + ".tmp"
-	if err := os.WriteFile(tmp, out, 0o644); err != nil {
-		return
-	}
-	os.Rename(tmp, a.cfg.DumpPath)
+	h.modalOpen = true
+	procSetForegroundWindow.Call(h.hwnd)
+	answer := messageBox(h.hwnd, q.Title+" "+q.Detail, balloonTitle)
+	h.modalOpen = false
+	return answer == idYes
 }
 
-func (a *trayApp) createWindow() error {
+func (h *winHost) Quit() {
+	procDestroyWindow.Call(h.hwnd)
+}
+
+func (h *winHost) createWindow(id string) error {
 	hInst := getModuleHandle()
 	class, err := windows.UTF16PtrFromString("SftpxTrayWnd")
 	if err != nil {
@@ -394,7 +170,7 @@ func (a *trayApp) createWindow() error {
 	if r, _, e := procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc))); r == 0 {
 		return fmt.Errorf("RegisterClassExW: %v", e)
 	}
-	title, err := windows.UTF16PtrFromString("sftpx-tray" + a.cfg.ID)
+	title, err := windows.UTF16PtrFromString("sftpx-tray" + id)
 	if err != nil {
 		return err
 	}
@@ -403,7 +179,7 @@ func (a *trayApp) createWindow() error {
 	if hwnd == 0 {
 		return fmt.Errorf("CreateWindowExW: %v", e)
 	}
-	a.hwnd = hwnd
+	h.hwnd = hwnd
 	return nil
 }
 
@@ -417,25 +193,25 @@ func registerMessage(name string) uint32 {
 }
 
 // makeIcons creates the 8 icons (4 levels, 16 and 32 pixels); the size follows the system's small icon size.
-func (a *trayApp) makeIcons() error {
+func (h *winHost) makeIcons() error {
 	if systemMetric(smCxSmIcon) >= 24 {
-		a.sizeIdx = 1
+		h.sizeIdx = 1
 	}
-	for l := range a.icons {
+	for l := range h.icons {
 		for s, px := range []int{16, 32} {
 			bits := trayicon.IconImage(trayicon.Render(trayicon.Level(l), px))
-			h, _, e := procCreateIconFromResourceEx.Call(uintptr(unsafe.Pointer(&bits[0])), uintptr(len(bits)),
+			hicon, _, e := procCreateIconFromResourceEx.Call(uintptr(unsafe.Pointer(&bits[0])), uintptr(len(bits)),
 				1, iconVersion, uintptr(px), uintptr(px), lrDefaultColor)
-			if h == 0 {
+			if hicon == 0 {
 				return fmt.Errorf("CreateIconFromResourceEx: %v", e)
 			}
-			a.icons[l][s] = h
+			h.icons[l][s] = hicon
 		}
 	}
 	return nil
 }
 
-func (a *trayApp) loop() {
+func (h *winHost) loop() {
 	var m winMsg
 	for {
 		r, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
@@ -449,32 +225,30 @@ func (a *trayApp) loop() {
 
 // wndProc is the window procedure. Every Win32 call of the tray happens on the thread that runs it.
 func wndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
-	a := app
-	if a == nil {
+	h := app
+	if h == nil || h.ctl == nil {
 		return defWindowProc(hwnd, msg, wParam, lParam)
 	}
-	if a.tbCreated != 0 && uint32(msg) == a.tbCreated {
-		a.hasIcon = false
-		a.addIcon(*a.shown)
-		a.writeDump(*a.shown)
+	if h.tbCreated != 0 && uint32(msg) == h.tbCreated {
+		h.ctl.IconLost()
 		return 0
 	}
 	switch uint32(msg) {
 	case msgIcon:
 		switch uint32(lParam & 0xffff) {
 		case ninSelect, ninKeySelect, wmContextMenu:
-			a.showMenu(int32(int16(wParam&0xffff)), int32(int16((wParam>>16)&0xffff)))
+			h.showMenu(int32(int16(wParam&0xffff)), int32(int16((wParam>>16)&0xffff)))
 		}
 		return 0
 	case msgRefresh:
-		a.onRefresh()
+		h.ctl.OnRefresh()
 		return 0
 	case msgJob, msgBalloon:
-		a.flushBalloons()
+		h.ctl.OnJob()
 		return 0
 	case wmCommand:
-		if act, ok := a.shown.Find(int(wParam & 0xffff)); ok {
-			a.dispatch(act)
+		if act, ok := h.ctl.Shown().Find(int(wParam & 0xffff)); ok {
+			h.ctl.Dispatch(act)
 		}
 		return 0
 	case wmQueryEnd:
@@ -488,7 +262,7 @@ func wndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		procDestroyWindow.Call(hwnd)
 		return 0
 	case wmDestroy:
-		a.removeIcon()
+		h.RemoveIcon()
 		procPostQuitMessage.Call(0)
 		return 0
 	}
@@ -501,22 +275,30 @@ func defWindowProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 }
 
 // showMenu opens the popup of the menu the user sees; left and right click both open it.
-func (a *trayApp) showMenu(x, y int32) {
-	if a.menuOpen || a.modalOpen || a.shown == nil {
+func (h *winHost) showMenu(x, y int32) {
+	if h.menuOpen || h.modalOpen || h.ctl.Shown() == nil {
 		return
 	}
-	a.menuOpen = true
-	defer func() { a.menuOpen = false }()
-	m := a.shown
+	h.menuOpen = true
+	defer func() { h.menuOpen = false }()
+	m := h.ctl.Shown()
 	hmenu := buildMenu(m.Items)
-	procSetForegroundWindow.Call(a.hwnd)
+	procSetForegroundWindow.Call(h.hwnd)
 	cmd, _, _ := procTrackPopupMenu.Call(hmenu, tpmReturnCmd|tpmRightButton|tpmNoNotify,
-		uintptr(x), uintptr(y), 0, a.hwnd, 0)
-	postMessage(a.hwnd, wmNull, 0, 0)
+		uintptr(x), uintptr(y), 0, h.hwnd, 0)
+	postMessage(h.hwnd, wmNull, 0, 0)
 	procDestroyMenu.Call(hmenu)
 	if act, ok := m.Find(int(cmd)); cmd != 0 && ok {
-		a.dispatch(act)
+		h.ctl.Dispatch(act)
 	}
+}
+
+func messageBox(hwnd uintptr, text, caption string) int {
+	t, _ := windows.UTF16PtrFromString(text)
+	c, _ := windows.UTF16PtrFromString(caption)
+	r, _, _ := procMessageBoxW.Call(hwnd, uintptr(unsafe.Pointer(t)), uintptr(unsafe.Pointer(c)),
+		mbYesNo|mbIconQuestion|mbTopmost|mbSetForeground)
+	return int(r)
 }
 
 func buildMenu(items []traymodel.Item) uintptr {
@@ -542,67 +324,4 @@ func buildMenu(items []traymodel.Item) uintptr {
 		}
 	}
 	return h
-}
-
-// dispatch runs the action of a chosen menu item. Stop all asks first; everything else runs on its own goroutine.
-func (a *trayApp) dispatch(act traymodel.Action) {
-	switch act.Kind {
-	case traymodel.ActStart:
-		a.goOne(act.Path, "starting", a.startOne)
-	case traymodel.ActStop:
-		a.goOne(act.Path, "stopping", a.stopOne)
-	case traymodel.ActStartAll:
-		a.goBatch("Start all", a.shown.StartAll, a.startOne, "starting", batchLimit)
-	case traymodel.ActStopAll:
-		a.stopAll()
-	case traymodel.ActDashboard:
-		go a.openDashboard()
-	case traymodel.ActOpenLog:
-		go a.openLog(act.Path)
-	case traymodel.ActExit:
-		procDestroyWindow.Call(a.hwnd)
-	}
-}
-
-func (a *trayApp) stopAll() {
-	paths := append([]string(nil), a.shown.StopAll...)
-	if len(paths) == 0 {
-		return
-	}
-	if !a.cfg.AssumeYes {
-		if a.modalOpen {
-			return
-		}
-		a.modalOpen = true
-		procSetForegroundWindow.Call(a.hwnd)
-		text := fmt.Sprintf("Stop %d running watch(es)? Changes you make while they are stopped are not sent.", len(paths))
-		answer := messageBox(a.hwnd, text, balloonTitle)
-		a.modalOpen = false
-		if answer != idYes {
-			return
-		}
-	}
-	a.goBatch("Stop all", paths, a.stopOne, "stopping", len(paths))
-}
-
-func messageBox(hwnd uintptr, text, caption string) int {
-	t, _ := windows.UTF16PtrFromString(text)
-	c, _ := windows.UTF16PtrFromString(caption)
-	r, _, _ := procMessageBoxW.Call(hwnd, uintptr(unsafe.Pointer(t)), uintptr(unsafe.Pointer(c)),
-		mbYesNo|mbIconQuestion|mbTopmost|mbSetForeground)
-	return int(r)
-}
-
-func (a *trayApp) openDashboard() {
-	if err := a.cfg.Actions.OpenDashboard(); err != nil {
-		a.queueBalloon("could not open the dashboard: "+err.Error(), true)
-	}
-	a.done()
-}
-
-func (a *trayApp) openLog(path string) {
-	if err := a.cfg.Actions.OpenLog(path); err != nil {
-		a.queueBalloon("could not open the log: "+err.Error(), true)
-	}
-	a.done()
 }

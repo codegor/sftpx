@@ -38,8 +38,8 @@ func TestTrayHookReadsEnvironment(t *testing.T) {
 }
 
 func TestTrayIsWindowsOnlyElsewhere(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the tray runs on Windows")
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("the tray runs on Windows and macOS")
 	}
 	for _, args := range [][]string{{}, {"--install"}, {"--uninstall"}, {"--no-restart"}} {
 		var out, errb bytes.Buffer
@@ -49,7 +49,7 @@ func TestTrayIsWindowsOnlyElsewhere(t *testing.T) {
 			t.Fatalf("%v: code %d err %v", args, code, err)
 		}
 		msg := errb.String()
-		if !strings.Contains(msg, "Windows-only") || !strings.Contains(msg, `"sftpx ui"`) || !strings.Contains(msg, `"sftpx ps"`) {
+		if !strings.Contains(msg, "Windows and macOS") || !strings.Contains(msg, `"sftpx ui"`) || !strings.Contains(msg, `"sftpx ps"`) {
 			t.Fatalf("%v: message %q", args, msg)
 		}
 	}

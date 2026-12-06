@@ -47,7 +47,7 @@ project's watch.
 ## No terminal, no questions
 You have no terminal. sftpx never asks you ~y/N~. A command that needs an answer fails with exit code 2 and
 ~needs confirmation: add -y~. Add ~-y~ only after you looked at the plan (~-n~ shows it) and the owner wants it.
-Never run ~sftpx ui~ (it needs a person at a terminal). Never run ~sftpx tray~ (it is an icon for the owner on Windows).
+Never run ~sftpx ui~ (it needs a person at a terminal). Never run ~sftpx tray~ (it is an icon for the owner on Windows and macOS).
 ~sftpx browse~ only with ~--json~ or ~--plain~.
 
 ## Never, unless the owner asked for it in this chat

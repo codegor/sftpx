@@ -47,7 +47,7 @@ var docs = []cmdDoc{
 	{"ps", 4, "sftpx ps [--json] [--prune]", "all known projects in one table; --prune drops the ones whose folder is gone", "sftpx ps --json"},
 	{"ui", 4, "sftpx ui [--no-open]", "live dashboard of all projects", "sftpx ui"},
 	{"wait", 4, "sftpx wait [--timeout SEC] [--json]", "block until pending local changes are on the server", "sftpx wait && ssh srv 'run the tests'"},
-	{"tray", 6, "sftpx tray [--install | --uninstall | --no-restart]", "Windows: an icon near the clock that shows all projects; start and stop them from its menu", "sftpx tray"},
+	{"tray", 6, "sftpx tray [--install | --uninstall | --no-restart]", "an icon near the clock (Windows) or in the menu bar (macOS) that shows all projects; start and stop them from its menu", "sftpx tray"},
 }
 
 func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {

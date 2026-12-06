@@ -16,6 +16,9 @@ import (
 	"sftpx/internal/traymodel"
 )
 
+// trayGOOS is runtime.GOOS; a test sets it to run the macOS branch on another OS.
+var trayGOOS = runtime.GOOS
+
 const (
 	trayRunKey    = `Software\Microsoft\Windows\CurrentVersion\Run`
 	trayValueName = "SFTP for Claude Code"
@@ -44,8 +47,8 @@ func (e *env) cmdTray(args []string) (int, error) {
 	if err != nil {
 		return e.argErr("tray", fs, args, err)
 	}
-	if runtime.GOOS != "windows" {
-		fmt.Fprintln(e.stderr, `sftpx: the tray icon is Windows-only; use "sftpx ui" for the dashboard or "sftpx ps" for the table here`)
+	if trayGOOS != "windows" && trayGOOS != "darwin" {
+		fmt.Fprintln(e.stderr, `sftpx: the tray icon works on Windows and macOS only; use "sftpx ui" for the dashboard or "sftpx ps" for the table here`)
 		return 2, nil
 	}
 	if len(pos) > 0 {
@@ -59,6 +62,9 @@ func (e *env) cmdTray(args []string) (int, error) {
 	}
 	h := trayHook()
 	if *install || *uninstall {
+		if trayGOOS == "darwin" {
+			return e.trayAgent(*install)
+		}
 		if !strings.HasPrefix(h.RunKey, `Software\`) {
 			return 2, errors.New(`SFTPX_TRAY_RUNKEY must start with Software\`)
 		}
@@ -78,6 +84,9 @@ func (e *env) cmdTray(args []string) (int, error) {
 
 // trayLaunch starts the tray in a detached child with no console and waits until its mutex exists.
 func (e *env) trayLaunch(h trayHooks, noRestart bool) (int, error) {
+	if err := traySessionCheck(); err != nil {
+		return 1, err
+	}
 	if tray.Exists(h.ID) {
 		fmt.Fprintln(e.stdout, trayRunningText(h.ID))
 		return 0, nil
@@ -112,7 +121,7 @@ func (e *env) trayLaunch(h trayHooks, noRestart bool) (int, error) {
 		select {
 		case <-poll.C:
 			if tray.Exists(h.ID) {
-				fmt.Fprintf(e.stdout, "tray started (pid %d). Look for the SFTP icon near the clock; Windows may keep it under the ^ arrow.\n", cmd.Process.Pid)
+				fmt.Fprintln(e.stdout, trayStartedText(cmd.Process.Pid))
 				return 0, nil
 			}
 		case err := <-done:
@@ -140,12 +149,19 @@ func trayRunningText(id string) string {
 
 // runTray is the tray process: the child of the launcher, or the foreground tray of SFTPX_TRAY_NO_DETACH=1.
 func (e *env) runTray(h trayHooks, noRestart, foreground bool) (int, error) {
+	if err := traySessionCheck(); err != nil {
+		if foreground {
+			return 1, err
+		}
+		tray.WriteErr(err.Error())
+		return 1, nil
+	}
 	exe, err := trayExe()
 	if err != nil {
 		return 1, err
 	}
 	if foreground {
-		fmt.Fprintf(e.stdout, "tray running (pid %d); Exit it from its menu\n", os.Getpid())
+		fmt.Fprintln(e.stdout, trayForegroundText(os.Getpid()))
 	}
 	err = tray.Run(tray.Config{
 		Source:    traySource{},
@@ -157,6 +173,7 @@ func (e *env) runTray(h trayHooks, noRestart, foreground bool) (int, error) {
 		DumpPath:  h.Dump,
 		AssumeYes: h.AssumeYes,
 		Logf:      tray.Logf,
+		CmdFile:   h.CmdFile,
 	})
 	switch {
 	case err == nil:

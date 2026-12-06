@@ -25,7 +25,7 @@ func TestNotifyIconDataSize(t *testing.T) {
 }
 
 func TestIconsCreate(t *testing.T) {
-	a := &trayApp{}
+	a := &winHost{}
 	if err := a.makeIcons(); err != nil {
 		t.Fatal(err)
 	}

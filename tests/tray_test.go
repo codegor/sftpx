@@ -30,14 +30,14 @@ func TestTrayListedInHelp(t *testing.T) {
 
 // TestTrayOutsideWindowsExitsTwo: off Windows every form says so, exits 2 and writes nothing.
 func TestTrayOutsideWindowsExitsTwo(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the tray runs on Windows")
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		t.Skip("the tray runs on Windows and macOS")
 	}
 	s := newSandbox(t)
 	for _, args := range [][]string{{"tray"}, {"tray", "--install"}, {"tray", "--uninstall"}, {"tray", "--no-restart"}} {
 		r := s.run(t, s.proj, args...)
 		expectCode(t, r, 2)
-		if !strings.Contains(r.err, `use "sftpx ui"`) || !strings.Contains(r.err, `"sftpx ps"`) {
+		if !strings.Contains(r.err, "Windows and macOS") || !strings.Contains(r.err, `"sftpx ui"`) || !strings.Contains(r.err, `"sftpx ps"`) {
 			t.Fatalf("%v: message %q", args, r.err)
 		}
 	}

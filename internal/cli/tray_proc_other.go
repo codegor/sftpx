@@ -15,3 +15,7 @@ func trayDetachedAttr(bool) *syscall.SysProcAttr {
 func openLogWindow(exe, dir string) error {
 	return tray.ErrUnsupported
 }
+
+func traySessionCheck() error {
+	return nil
+}

@@ -2,6 +2,8 @@ package cli
 
 import (
 	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"time"
 )
@@ -15,6 +17,7 @@ type trayHooks struct {
 	Interval  time.Duration
 	RunKey    string
 	AssumeYes bool
+	CmdFile   string
 }
 
 func trayHook() trayHooks {
@@ -32,6 +35,11 @@ func trayHook() trayHooks {
 	}
 	if key := os.Getenv("SFTPX_TRAY_RUNKEY"); key != "" {
 		h.RunKey = key
+	}
+	if runtime.GOOS == "darwin" && h.ID != "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			h.CmdFile = filepath.Join(home, ".sftpx", "tray-"+h.ID+".cmd")
+		}
 	}
 	return h
 }

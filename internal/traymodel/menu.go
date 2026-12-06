@@ -53,6 +53,7 @@ type Input struct {
 	Busy   map[string]string
 	Ago    func(now time.Time, rfc3339 string) string
 	HasLog func(path string) bool
+	Style  Style
 }
 
 type Menu struct {
@@ -83,18 +84,18 @@ func Build(in Input) Menu {
 	m := Menu{Level: Overall(in.Infos), Tooltip: Tooltip(in.Infos), actions: map[int]Action{}}
 	m.StartAll = StartAllTargets(in.Infos)
 	m.StopAll = StopAllTargets(in.Infos)
-	m.Items = append(m.Items, disabled("SFTP for Claude Code: "+m.Level.Word()), sep())
+	m.Items = append(m.Items, disabled(in.Style, "SFTP for Claude Code: "+m.Level.Word()), sep())
 
 	shown, hidden := selectRows(in.Infos)
 	for _, i := range shown {
 		m.Items = append(m.Items, m.row(i, in))
 	}
 	if hidden > 0 {
-		m.Items = append(m.Items, disabled(fmt.Sprintf("... and %d more: see the dashboard", hidden)))
+		m.Items = append(m.Items, disabled(in.Style, fmt.Sprintf("... and %d more: see the dashboard", hidden)))
 	}
 
 	if len(in.Infos) == 0 {
-		m.Items = append(m.Items, disabled(`no projects yet: run "sftpx init" in a project folder`))
+		m.Items = append(m.Items, disabled(in.Style, `no projects yet: run "sftpx init" in a project folder`))
 	} else {
 		m.Items = append(m.Items, sep(),
 			m.global(Item{ID: IDStartAll, Text: fmt.Sprintf("Start all (%d)", len(m.StartAll)), Enabled: len(m.StartAll) > 0, Action: Action{Kind: ActStartAll}}),
@@ -104,6 +105,9 @@ func Build(in Input) Menu {
 		m.global(Item{ID: IDDashboard, Text: "Open dashboard", Enabled: true, Action: Action{Kind: ActDashboard}}),
 		sep(),
 		m.global(Item{ID: IDExit, Text: exitText, Enabled: true, Action: Action{Kind: ActExit}}))
+	if in.Style == StyleMac {
+		m.Items = fitMacItems(m.Items)
+	}
 	return m
 }
 
@@ -157,15 +161,19 @@ func (m *Menu) row(i int, in Input) Item {
 	if isBusy {
 		state = busy + " ..."
 	}
-	return Item{Text: displayName(info.Name) + "\t" + state, Enabled: true, Sub: m.subItems(i, info, busy, isBusy, in)}
+	text := displayName(info.Name, in.Style) + "\t" + state
+	if in.Style == StyleMac {
+		text = displayName(info.Name, in.Style) + " (" + state + ")"
+	}
+	return Item{Text: text, Enabled: true, Sub: m.subItems(i, info, busy, isBusy, in)}
 }
 
 func (m *Menu) subItems(i int, info proj.Info, busy string, isBusy bool, in Input) []Item {
 	if isBusy {
-		return []Item{disabled("wait: " + busy + " in progress")}
+		return []Item{disabled(in.Style, "wait: "+busy+" in progress")}
 	}
 	if info.State == "missing" {
-		return []Item{disabled("folder not found: " + info.Path)}
+		return []Item{disabled(in.Style, "folder not found: "+info.Path)}
 	}
 	logItem := Item{ID: projectLogID(i), Text: "Open log", Enabled: in.HasLog != nil && in.HasLog(info.Path), Action: Action{Kind: ActOpenLog, Path: info.Path}}
 	var sub []Item
@@ -185,17 +193,17 @@ func (m *Menu) subItems(i int, info proj.Info, busy string, isBusy bool, in Inpu
 }
 
 func infoLines(info proj.Info, in Input) []Item {
-	lines := []Item{disabled(info.Remote)}
+	lines := []Item{disabled(in.Style, info.Remote)}
 	last := "-"
 	if info.LastSync != "" && in.Ago != nil {
 		last = in.Ago(in.Now, info.LastSync)
 	}
-	lines = append(lines, disabled("last sync "+last))
+	lines = append(lines, disabled(in.Style, "last sync "+last))
 	if info.State == "starting" {
-		lines = append(lines, disabled("starting: "+info.StateNote))
+		lines = append(lines, disabled(in.Style, "starting: "+info.StateNote))
 	}
 	for _, issue := range info.Issues {
-		lines = append(lines, disabled(issue))
+		lines = append(lines, disabled(in.Style, issue))
 	}
 	return lines
 }
@@ -210,21 +218,24 @@ func hasIssuePrefix(info proj.Info, prefix string) bool {
 }
 
 // displayName makes a name fit the menu: control characters become '?', a long name ends with "...".
-func displayName(name string) string {
+func displayName(name string, style Style) string {
 	runes := []rune(controlSafe(name))
 	if len(runes) > maxNameRunes {
 		runes = append(runes[:maxNameRunes-3], []rune("...")...)
 	}
-	return esc(string(runes))
+	return esc(style, string(runes))
 }
 
 // esc doubles "&": a single & in a menu text marks a keyboard mnemonic and hides a letter.
-func esc(s string) string {
+func esc(style Style, s string) string {
+	if style == StyleMac {
+		return controlSafe(s)
+	}
 	return strings.ReplaceAll(controlSafe(s), "&", "&&")
 }
 
-func disabled(text string) Item {
-	return Item{Text: esc(text)}
+func disabled(style Style, text string) Item {
+	return Item{Text: esc(style, text)}
 }
 
 func sep() Item {

@@ -55,3 +55,9 @@ func TestSkillTeachesWaitFlagsAndExitCodes(t *testing.T) {
 		t.Fatal("front matter is not closed")
 	}
 }
+
+func TestSkillNamesTrayOnBothSystems(t *testing.T) {
+	if !strings.Contains(skillText("1.2.3"), "Never run `sftpx tray` (it is an icon for the owner on Windows and macOS).") {
+		t.Fatal("the skill does not say that the tray is an icon on Windows and macOS")
+	}
+}
